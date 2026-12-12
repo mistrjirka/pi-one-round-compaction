@@ -31,7 +31,7 @@ const CUT_POINT_ROLES = new Set<string>([
 
 function entryMessagesForCompaction(entry: SessionEntry): CompactionMessage[] {
   if (entry.type === "compaction") return [];
-  return sessionEntryToContextMessages(entry);
+  return sessionEntryToContextMessages(entry).filter(message => (message.role as string) !== "system");
 }
 
 function estimateEntryRangeTokens(entries: SessionEntry[], start: number, end: number): number {

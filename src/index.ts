@@ -11,7 +11,6 @@ import {
   collectGitState,
   collectUserMessageLedger,
   combineUsage,
-  computeEffectiveRecentTokenBudget,
   fitCheckpointToTarget,
   makeOneRoundDetails,
   prepareWholeTurnCompaction,
@@ -23,7 +22,7 @@ import {
   type LaneName,
   type OneRoundDetails,
 } from "./core.js";
-import { prepareWholeTurnCompactionWithUnderfillRecovery } from "./retention.js";
+import { inspectContextBudget, planContextBudget, selectBudgetedBoundary } from "./context-budget.js";
 import { createProgressReporter } from "./progress.js";
 import { isOneRoundSelected } from "./method-selection.js";
 import { getPreflightProjection, projectionExceedsContext } from "./preflight.js";
@@ -410,17 +409,15 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
       backgroundRosterChars,
     };
     const deterministicReserveChars = Object.values(maxRenderBudgets).reduce((sum, value) => sum + value, 0);
-    const effectiveRecentTokenBudget = computeEffectiveRecentTokenBudget({
+    const { snapshot, systemTokens, providerOverheadTokens } = inspectContextBudget(pi, ctx, event.branchEntries);
+    const { fixedContextTokens, laneOutputBudgetTokens, effectiveRecentTokenBudget } = planContextBudget({
       targetPostCompactTokens: config.targetPostCompactTokens,
       keepRecentTokens: event.preparation.settings.keepRecentTokens,
       deterministicReserveChars,
+      systemTokens,
+      providerOverheadTokens,
     });
-
-    const boundary = prepareWholeTurnCompactionWithUnderfillRecovery(
-      event,
-      effectiveRecentTokenBudget,
-      config.targetPostCompactTokens,
-    );
+    const boundary = selectBudgetedBoundary(event, effectiveRecentTokenBudget, snapshot);
     const previousSummary = boundary.previousSummary;
     const allDiscarded = boundary.messagesToSummarize;
     if (allDiscarded.length === 0) return;
@@ -485,6 +482,7 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
     };
     const auditPrompt = buildLanePrompt({
       lane: "audit",
+      targetOutputTokens: Math.ceil(laneOutputBudgetTokens * 0.55),
       lanePrompt: promptSet.audit,
       serializedConversation: executionView,
       previousSummary,
@@ -496,6 +494,7 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
     });
     const executionPrompt = buildLanePrompt({
       lane: "execution",
+      targetOutputTokens: Math.floor(laneOutputBudgetTokens * 0.45),
       lanePrompt: promptSet.execution,
       serializedConversation: executionView,
       previousSummary,
@@ -520,7 +519,7 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
 
     const started = performance.now();
     ctx.ui.notify(
-      `One-round compaction: 2 parallel lanes (work-state audit + execution); target ${config.targetPostCompactTokens.toLocaleString()} tokens; LLM output limited only by model/provider maximum; raw recent budget ${effectiveRecentTokenBudget.toLocaleString()} (Pi keepRecentTokens ${event.preparation.settings.keepRecentTokens.toLocaleString()}); retaining ~${boundary.estimatedRetainedTokens.toLocaleString()} tokens (${boundary.boundaryMode})`,
+      `One-round compaction: 2 parallel lanes (work-state audit + execution); target ${config.targetPostCompactTokens.toLocaleString()} tokens; fixed context ~${fixedContextTokens.toLocaleString()} (system/tools ${systemTokens.toLocaleString()}, observed provider residual ${providerOverheadTokens.toLocaleString()}); summary guidance ~${laneOutputBudgetTokens.toLocaleString()}; raw recent budget ${effectiveRecentTokenBudget.toLocaleString()} (Pi keepRecentTokens ${event.preparation.settings.keepRecentTokens.toLocaleString()}); retaining ~${boundary.estimatedRetainedTokens.toLocaleString()} tokens (${boundary.boundaryMode})`,
       "info",
     );
 
@@ -588,6 +587,7 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
         maxRenderBudgets,
         isSplitTurn: boundary.isSplitTurn,
         estimatedRetainedTokens: boundary.estimatedRetainedTokens,
+        fixedContextTokens,
         targetPostCompactTokens: config.targetPostCompactTokens,
       });
       const summary = fitted.summary;
@@ -600,6 +600,10 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
         targetPostCompactTokens: config.targetPostCompactTokens,
         estimatedTokensAfter,
         targetExceeded: fitted.targetExceeded,
+        systemTokens,
+        providerOverheadTokens,
+        laneOutputBudgetTokens,
+        minimumEstimatedTokensAfter: fitted.minimumEstimatedTokensAfter,
         renderBudgets: fitted.renderBudgets,
         boundaryMode: boundary.boundaryMode,
         retainedTurns: boundary.retainedTurns,
@@ -610,7 +614,7 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
 
       if (fitted.targetExceeded) {
         ctx.ui.notify(
-          `One-round target ${config.targetPostCompactTokens.toLocaleString()} could not be met without clipping LLM summaries; preserving them intact at ~${estimatedTokensAfter.toLocaleString()} tokens`,
+          `One-round target ${config.targetPostCompactTokens.toLocaleString()} cannot fit: system/tools ~${systemTokens.toLocaleString()}, observed provider residual ~${providerOverheadTokens.toLocaleString()}, safe raw suffix ~${boundary.estimatedRetainedTokens.toLocaleString()}. Minimum with these intact summaries and protected state ~${fitted.minimumEstimatedTokensAfter.toLocaleString()} tokens; keeping them intact`,
           "warning",
         );
       }
@@ -652,7 +656,7 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
       .map((lane) => `${lane.lane} ${lane.durationMs}ms`)
       .join(", ");
     ctx.ui.notify(
-      `One-round compacted in ${details.wallTimeMs}ms (${laneText}); estimated ${details.estimatedTokensAfter.toLocaleString()} tokens after compaction (target ${details.targetPostCompactTokens.toLocaleString()}); raw suffix ~${details.estimatedRetainedTokens.toLocaleString()} / budget ${details.effectiveRecentTokenBudget.toLocaleString()} (${details.boundaryMode})`,
+      `One-round compacted in ${details.wallTimeMs}ms (${laneText}); estimated ${details.estimatedTokensAfter.toLocaleString()} tokens after compaction (target ${details.targetPostCompactTokens.toLocaleString()}); system/tools ~${(details.systemTokens ?? 0).toLocaleString()}, provider residual ~${(details.providerOverheadTokens ?? 0).toLocaleString()}; raw suffix ~${details.estimatedRetainedTokens.toLocaleString()} / budget ${details.effectiveRecentTokenBudget.toLocaleString()} (${details.boundaryMode})`,
       "info",
     );
   });
@@ -681,7 +685,7 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
           `userArtifactPreviewChars: ${config.userArtifactPreviewChars}`,
           `userArtifactCandidateChars: ${config.userArtifactCandidateChars} (audit-lane semantic classification budget)`,
           `userArtifactReferenceChars: ${config.userArtifactReferenceChars} (checkpoint active/cooling reference budget)`,
-          `targetPostCompactTokens: ${config.targetPostCompactTokens} (soft target; LLM summaries are never clipped)`,
+          `targetPostCompactTokens: ${config.targetPostCompactTokens} (soft total-context target including system/tools and observed provider overhead; LLM summaries are never clipped)`,
           `gitStateChars: ${config.gitStateChars}`,
           `editedFilesChars: ${config.editedFilesChars}`,
           `readFilesChars: ${config.readFilesChars}`,

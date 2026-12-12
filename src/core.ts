@@ -116,6 +116,11 @@ export interface OneRoundDetails {
   effectiveRecentTokenBudget: number;
   estimatedTokensAfter: number;
   targetExceeded: boolean;
+  /** Full estimated request, not just conversation content. */
+  systemTokens?: number;
+  providerOverheadTokens?: number;
+  laneOutputBudgetTokens?: number;
+  minimumEstimatedTokensAfter?: number;
   isSplitTurn: boolean;
   readFiles: string[];
   modifiedFiles: string[];
@@ -151,6 +156,7 @@ type PromptBuildInput = {
   renderBudgets: DeterministicRenderBudgets;
   isSplitTurn: boolean;
   userArtifactCandidates?: string;
+  targetOutputTokens?: number;
 };
 
 function clip(text: string, maxChars: number): string {
@@ -427,7 +433,7 @@ function isTurnStartMessage(message: CompactionMessage): boolean {
 
 function entryMessagesForCompaction(entry: SessionEntry): CompactionMessage[] {
   if (entry.type === "compaction") return [];
-  return sessionEntryToContextMessages(entry) as CompactionMessage[];
+  return (sessionEntryToContextMessages(entry) as CompactionMessage[]).filter(message => (message.role as string) !== "system");
 }
 
 function estimateEntryRangeTokens(entries: SessionEntry[], start: number, end: number): number {
@@ -458,8 +464,8 @@ const DEFAULT_CHECKPOINT_OVERHEAD_RESERVE_TOKENS = 1_000;
 
 /**
  * Reserve room for bounded deterministic state and checkpoint structure, then
- * spend the remainder on raw recent context. This checkpoint-retention target
- * never limits the independent LLM output generation.
+ * spend the remainder on raw recent context. Account for the fixed system/tool
+ * loadout and reserve space for both summaries before choosing the cut.
  */
 export function computeEffectiveRecentTokenBudget(params: {
   targetPostCompactTokens: number;
@@ -467,13 +473,15 @@ export function computeEffectiveRecentTokenBudget(params: {
   deterministicReserveChars: number;
   overheadReserveTokens?: number;
   minimumRecentTokens?: number;
+  fixedContextTokens?: number;
+  summaryReserveTokens?: number;
 }): number {
   const keep = Math.max(0, params.keepRecentTokens);
   if (keep === 0) return 0;
   const overhead = params.overheadReserveTokens ?? DEFAULT_CHECKPOINT_OVERHEAD_RESERVE_TOKENS;
-  const minimum = Math.min(keep, params.minimumRecentTokens ?? 6_000);
+  const minimum = Math.min(keep, params.minimumRecentTokens ?? 0);
   const deterministicTokens = Math.ceil(Math.max(0, params.deterministicReserveChars) / 4);
-  const available = params.targetPostCompactTokens - deterministicTokens - overhead;
+  const available = params.targetPostCompactTokens - (params.fixedContextTokens ?? 0) - (params.summaryReserveTokens ?? 0) - deterministicTokens - overhead;
   return Math.min(keep, Math.max(minimum, available));
 }
 
@@ -1047,6 +1055,9 @@ export function compactPreviousSummaryForPrompt(
 
 export function buildLanePrompt(input: PromptBuildInput): string {
   const sections: string[] = [input.lanePrompt.trim()];
+  if (input.targetOutputTokens !== undefined) {
+    sections.push(`## Output budget\nAim for at most ${input.targetOutputTokens} tokens of visible checkpoint text. Prioritize active obligations, exact identifiers, verification state and the continuation anchor. Remove repetition and stale history. Do not omit essential safety or recovery information merely to meet this soft budget.`);
+  }
 
   if (input.customInstructions?.trim()) {
     sections.push(`## Explicit compaction focus\n${input.customInstructions.trim()}`);
@@ -1392,11 +1403,13 @@ export function fitCheckpointToTarget(params: {
   isSplitTurn: boolean;
   estimatedRetainedTokens: number;
   targetPostCompactTokens: number;
+  fixedContextTokens?: number;
 }): {
   summary: string;
   renderBudgets: DeterministicRenderBudgets;
   estimatedTokensAfter: number;
   targetExceeded: boolean;
+  minimumEstimatedTokensAfter: number;
 } {
   const build = (renderBudgets: DeterministicRenderBudgets) => deterministicMerge({
     audit: params.audit,
@@ -1405,24 +1418,25 @@ export function fitCheckpointToTarget(params: {
     renderBudgets,
     isSplitTurn: params.isSplitTurn,
   });
-  const estimateAfter = (summary: string) => params.estimatedRetainedTokens + Math.ceil(summary.length / 4);
+  const estimateAfter = (summary: string) => (params.fixedContextTokens ?? 0) + params.estimatedRetainedTokens + Math.ceil(summary.length / 4);
+  const floors = budgetFloors(params.deterministic, params.maxRenderBudgets);
+  const floorSummary = build(floors);
+  const floorEstimate = estimateAfter(floorSummary);
 
   let renderBudgets = params.maxRenderBudgets;
   let summary = build(renderBudgets);
   let estimatedTokensAfter = estimateAfter(summary);
   if (estimatedTokensAfter <= params.targetPostCompactTokens) {
-    return { summary, renderBudgets, estimatedTokensAfter, targetExceeded: false };
+    return { summary, renderBudgets, estimatedTokensAfter, targetExceeded: false, minimumEstimatedTokensAfter: floorEstimate };
   }
 
-  const floors = budgetFloors(params.deterministic, params.maxRenderBudgets);
-  const floorSummary = build(floors);
-  const floorEstimate = estimateAfter(floorSummary);
   if (floorEstimate > params.targetPostCompactTokens) {
     return {
       summary: floorSummary,
       renderBudgets: floors,
       estimatedTokensAfter: floorEstimate,
       targetExceeded: true,
+      minimumEstimatedTokensAfter: floorEstimate,
     };
   }
 
@@ -1453,6 +1467,7 @@ export function fitCheckpointToTarget(params: {
     renderBudgets: bestBudgets,
     estimatedTokensAfter: bestEstimate,
     targetExceeded: false,
+    minimumEstimatedTokensAfter: floorEstimate,
   };
 }
 
@@ -1464,6 +1479,10 @@ export function makeOneRoundDetails(params: {
   targetPostCompactTokens: number;
   estimatedTokensAfter: number;
   targetExceeded: boolean;
+  systemTokens?: number;
+  providerOverheadTokens?: number;
+  laneOutputBudgetTokens?: number;
+  minimumEstimatedTokensAfter?: number;
   renderBudgets: DeterministicRenderBudgets;
   boundaryMode: "whole-turn" | "split-turn" | "pi-fallback";
   retainedTurns: number;
@@ -1487,6 +1506,10 @@ export function makeOneRoundDetails(params: {
     targetPostCompactTokens: params.targetPostCompactTokens,
     estimatedTokensAfter: params.estimatedTokensAfter,
     targetExceeded: params.targetExceeded,
+    ...(params.systemTokens !== undefined ? { systemTokens: params.systemTokens } : {}),
+    ...(params.providerOverheadTokens !== undefined ? { providerOverheadTokens: params.providerOverheadTokens } : {}),
+    ...(params.laneOutputBudgetTokens !== undefined ? { laneOutputBudgetTokens: params.laneOutputBudgetTokens } : {}),
+    ...(params.minimumEstimatedTokensAfter !== undefined ? { minimumEstimatedTokensAfter: params.minimumEstimatedTokensAfter } : {}),
     renderBudgets: params.renderBudgets,
     boundaryMode: params.boundaryMode,
     retainedTurns: params.retainedTurns,

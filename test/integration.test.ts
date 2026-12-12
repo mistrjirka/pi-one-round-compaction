@@ -197,7 +197,7 @@ test(failOneLane ? "failed lane cancels the sibling model request" : "extension 
     }
     assert.equal(result.compaction?.details.plugin, "pi-one-round-compaction");
     assert.deepEqual(result.compaction?.details.lanes.map((lane) => lane.lane), ["audit", "execution"]);
-    assert.equal("laneOutputBudgetTokens" in (result.compaction?.details ?? {}), false);
+    assert.ok(Number((result.compaction?.details as { laneOutputBudgetTokens?: number })?.laneOutputBudgetTokens) >= 2000);
     assert.match(result.compaction?.summary ?? "", /## Work-State Audit/);
     assert.match(result.compaction?.summary ?? "", /## Execution State/);
     assert.match(result.compaction?.summary ?? "", /@sage \[running\] "Implementer", task "Fix background jobs"/);

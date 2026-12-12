@@ -137,7 +137,7 @@ Important defaults:
 
 | Setting | Default | Purpose |
 |---|---:|---|
-| `targetPostCompactTokens` | 40000 | Soft checkpoint-size target after compaction. Does not limit LLM generation |
+| `targetPostCompactTokens` | 40000 | Soft total-context target after compaction, including system prompt, active tools and observed provider overhead |
 | `toolResultChars` | 2000 | Base retained chars per older tool result |
 | `thinkingChars` | 0 | Older assistant-thinking retention |
 | `recentControlChars` | 16000 | Cumulative compacted human-user ledger budget |
@@ -154,9 +154,9 @@ Unknown configuration keys fail closed.
 
 ### Pi recent-context budget
 
-Pi's normal `compaction.keepRecentTokens` is the maximum raw recent-context budget. The plugin may choose a smaller effective raw budget to reserve room for deterministic state. Each parallel LLM lane uses only the model/provider maximum output allowance (`model.maxTokens`). The checkpoint-size target does not impose a generation limit. The final merged checkpoint is fitted to the soft target without clipping LLM summaries. The provider still has a finite maximum, and a provider `length` response fails compaction rather than persisting incomplete summaries.
+Pi's normal `compaction.keepRecentTokens` is the maximum raw recent-context budget. The extension first estimates the current system prompt and tool declarations, plus a conservative residual from the first request after a previous compaction for the same provider/model and a comparable system loadout, if available. It reserves room for both generated summaries and deterministic state before selecting a safe raw suffix. The two lanes receive independent soft visible-text budgets, but the provider/model maximum remains the hard generation limit. A provider `length` response fails compaction instead of persisting an incomplete summary.
 
-The target is soft: LLM summaries are never clipped merely to hit it. Oversized/tool-heavy turns can be split at provider-safe boundaries rather than retained wholesale.
+The target is soft: LLM summaries are never clipped merely to hit it. Oversized/tool-heavy turns can be split at provider-safe boundaries rather than retained wholesale. The final estimate includes the full preserved system/tool context and projected recent messages. If the target cannot be reached without removing required instructions, tools, complete tool-call/result pairs, or truncating summaries, the extension reports the minimum for that intact checkpoint and the estimated total. These are estimates, not provider tokenizer counts; the next request can differ. No tools or instructions are disabled automatically.
 
 ## Compaction method selection
 
