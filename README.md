@@ -25,6 +25,7 @@ The audit lane is deliberately not another general summary. It tracks informatio
 - **Active obligations** — accepted work that is still open, partial, blocked, or unknown.
 - **Obligation status** — `DONE`, `PARTIAL`, `OPEN`, `BLOCKED`, or `UNKNOWN`, with supporting evidence.
 - **Decisions that still matter** — explicit acceptance/rejection, corrections, scope choices, authorization, and priorities.
+- **Question status** — `ANSWERED`, `OPEN`, `DEFERRED`, or `SUPERSEDED`, with the current answer or missing fact, its scope, and available source reference.
 - **Contradictions / unsupported claims** — for example work disappearing without completion evidence, verification claimed but never run, or approved work being treated as awaiting approval again.
 - **Do-not-repeat knowledge** — failed approaches and discoveries worth retaining because losing them would waste work.
 - **Important unknowns** — uncertainties that can materially change completion or continuation.
@@ -42,7 +43,11 @@ The execution lane tracks the operational handoff:
 - material discoveries;
 - remaining actions.
 
-The checkpoint keeps these lanes separate, then appends deterministic Git/file/user state.
+The checkpoint keeps these lanes separate, then appends deterministic Git/file/user state. Both lanes also receive prior user decisions and question status. This lets the execution lane remove obsolete clarification requests without losing unrelated open questions.
+
+Each compaction reconciles old questions and next actions with later user answers. Answered questions stay answered across repeated checkpoints. Questions about excluded work or another owner's work stay deferred until that work becomes relevant. A storage decision does not imply a separate deployment decision. Available message IDs, session IDs, timestamps, or exact short quotes stay with the answer so it can be checked against history.
+
+These are summarization instructions, not a guarantee of model interpretation. The checkpoint preserves evidence for later verification and does not use keyword rules to delete questions.
 
 ## Live subagent continuity
 
@@ -238,7 +243,9 @@ Old prompt overrides such as `one-round-compaction-intent.md` and `one-round-com
 
 A configuration or prompt-loading error now **cancels compaction** instead of returning control to Pi native compaction. This prevents a stale config from silently changing the compaction mechanism. Explicit `fallbackToNative: true` still applies only to runtime lane failures after valid configuration has loaded.
 
-On the first new-format compaction, known v5 normal checkpoints and Pi native checkpoints can be translated into bounded, neutral migration evidence so active work is not lost. The removed intent-workflow format is not detected, loaded, or reactivated. After a v6 checkpoint exists, only the new `Work-State Audit` and `Execution State` sections are carried forward.
+On the first new-format compaction, known v5 normal checkpoints and Pi native checkpoints are translated into bounded, neutral migration evidence. Unstructured older checkpoints, including cache-aware summaries, are retained as fallible historical evidence instead of being discarded because their headings differ. The removed intent-workflow feature is not reactivated. After a v6 checkpoint exists, `Work-State Audit` and `Execution State` carry forward, with relevant prior decisions shared between lanes.
+
+Existing v4/v5/v6 user-message ledgers remain readable. New entries include available message and session IDs. Older records without those IDs remain valid, and the extension does not invent missing locators. No configuration change or transcript rewrite is required for these improvements.
 
 ## Development
 
