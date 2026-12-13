@@ -679,7 +679,7 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
           `execution: ${execution.model} thinking=${execution.thinkingLevel}`,
           `toolResultChars: ${config.toolResultChars}`,
           `thinkingChars: ${config.thinkingChars}`,
-          `recentControlChars: ${config.recentControlChars} (total rendered cumulative user-ledger budget)`,
+          `recentControlChars: ${config.recentControlChars} (total rendered user-ledger budget; latest 20 compacted human messages)`,
           `userMessageChars: ${config.userMessageChars} (per compacted HUMAN user message; synthetic extension/subagent messages excluded)`,
           `userArtifactThresholdChars: ${config.userArtifactThresholdChars} (exact oversized human source archive)`,
           `userArtifactPreviewChars: ${config.userArtifactPreviewChars}`,

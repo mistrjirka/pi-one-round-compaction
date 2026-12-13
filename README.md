@@ -140,7 +140,7 @@ Important defaults:
 | `targetPostCompactTokens` | 40000 | Soft total-context target after compaction, including system prompt, active tools and observed provider overhead |
 | `toolResultChars` | 2000 | Base retained chars per older tool result |
 | `thinkingChars` | 0 | Older assistant-thinking retention |
-| `recentControlChars` | 16000 | Cumulative compacted human-user ledger budget |
+| `recentControlChars` | 16000 | Character budget for the latest 20 compacted human-user messages |
 | `userMessageChars` | 2000 | Per-message user-ledger cap |
 | `userArtifactThresholdChars` | 8000 | Exact oversized user-source archive threshold |
 | `userArtifactPreviewChars` | 600 | Archive preview size |
@@ -216,7 +216,7 @@ Current plugin details use schema version **6**. They include:
 - both lane model/thinking/usage/duration records;
 - whole-turn/split-turn retention metadata;
 - post-compaction target and estimate;
-- cumulative file and human-user metadata;
+- cumulative file metadata and the latest 20 compacted human-user messages;
 - durable exact-user-source provenance and classifications;
 - optional Git state.
 

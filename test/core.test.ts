@@ -702,7 +702,7 @@ test("target fitting preserves both LLM summaries and balances deterministic cat
   assert.ok(fitted.summary.includes(execution.text));
   assert.match(fitted.summary, /Git state/);
   assert.match(fitted.summary, /Files edited\/written/);
-  assert.match(fitted.summary, /Cumulative compacted user-message ledger/);
+  assert.match(fitted.summary, /Recent compacted user-message ledger/);
   assert.equal(fitted.targetExceeded, false);
   assert.ok(fitted.estimatedTokensAfter <= 9_000);
 });
@@ -884,4 +884,44 @@ test("active background commands are kept in the deterministic token budget", ()
   assert.ok(fitted.estimatedTokensAfter <= retained + Math.ceil(rich.length / 4));
   assert.match(fitted.summary, /bg-1 \[running\]/);
   assert.match(fitted.summary, /bg-2 \[running\]/);
+});
+
+test("user ledger retains only the newest 20 compacted human messages from 200, not tool or agent messages", () => {
+  const entries: unknown[] = [];
+  for (let i = 1; i <= 200; i++) {
+    entries.push(messageEntry("human-" + i, { role: "user", content: "Human request " + i, timestamp: i }));
+    entries.push(messageEntry("assistant-" + i, assistant("Assistant reply " + i)));
+    entries.push({
+      type: "custom_message", id: "notification-" + i, parentId: null,
+      timestamp: new Date(i).toISOString(), customType: "pi-subagents",
+      content: "Background notification " + i, display: true,
+    });
+    entries.push({
+      type: "message", id: "result-" + i, parentId: null, timestamp: new Date(i).toISOString(),
+      message: { role: "toolResult", toolCallId: "call-" + i, toolName: "read",
+        content: [{ type: "text", text: "Tool output " + i }], isError: false, timestamp: i },
+    });
+  }
+  entries.push(messageEntry("kept", { role: "user", content: "Already kept raw", timestamp: 201 }));
+  const ledger = collectUserMessageLedger(entries as never, "kept", 900);
+  assert.deepEqual(ledger.map(entry => entry.text), Array.from({ length: 20 }, (_, i) => "Human request " + (181 + i)));
+  assert.equal(entries.length, 801);
+});
+
+test("old checkpoint records cannot grow the latest 20 human-message ledger or duplicate raw users", () => {
+  const prior = Array.from({ length: 200 }, (_, i) => ({
+    timestamp: i + 1, text: "Human request " + (i + 1),
+    originalChars: ("Human request " + (i + 1)).length, trimmed: false,
+  }));
+  const entries: unknown[] = [{
+    type: "compaction", id: "prior", parentId: null, timestamp: new Date(200).toISOString(),
+    summary: "Previous checkpoint", firstKeptEntryId: "human-196", tokensBefore: 10000,
+    details: { plugin: "pi-one-round-compaction", version: 6, userMessages: prior },
+  }];
+  for (let i = 196; i <= 205; i++) {
+    entries.push(messageEntry("human-" + i, { role: "user", content: "Human request " + i, timestamp: i }));
+  }
+  entries.push(messageEntry("kept", { role: "user", content: "Retained raw user message", timestamp: 206 }));
+  const ledger = collectUserMessageLedger(entries as never, "kept", 900);
+  assert.deepEqual(ledger.map(entry => entry.text), Array.from({ length: 20 }, (_, i) => "Human request " + (186 + i)));
 });

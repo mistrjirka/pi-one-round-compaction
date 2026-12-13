@@ -85,7 +85,7 @@ export interface DeterministicState {
   /** Trace-local paths ordered newest touch first; these are what the checkpoint renders. */
   traceReadFiles: string[];
   traceEditedFiles: string[];
-  /** Cumulative HUMAN user ledger up to the current compaction boundary. */
+  /** Latest 20 compacted HUMAN user messages, excluding the retained raw suffix. */
   userMessages: UserMessageLedgerEntry[];
   /** LLM-selected references to exact oversized human messages kept out-of-context. */
   durableUserReferences?: DurableUserReference[];
@@ -343,11 +343,12 @@ function capUserMessage(
   };
 }
 
+const MAX_USER_LEDGER_MESSAGES = 20;
+
 /**
- * Build a cumulative exact-user-message ledger from the whole persisted branch,
- * stopping at the raw suffix that will remain after this compaction. Every
- * message is individually bounded so one giant prompt cannot dominate the
- * deterministic checkpoint.
+ * Keep the latest compacted human messages, stopping before the retained raw
+ * suffix. Older messages remain in session history and the summarized state.
+ * Bound the ledger by message count and each message by characters.
  */
 export function collectUserMessageLedger(
   branchEntries: SessionEntry[],
@@ -405,7 +406,7 @@ export function collectUserMessageLedger(
     }
   }
 
-  return ledger.sort((a, b) => a.timestamp - b.timestamp);
+  return ledger.sort((a, b) => a.timestamp - b.timestamp).slice(-MAX_USER_LEDGER_MESSAGES);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -846,12 +847,10 @@ function renderUserMessageBody(entry: UserMessageLedgerEntry, bodyChars: number)
 
 function renderUserMessageLedger(entries: UserMessageLedgerEntry[], maxChars: number): string {
   if (maxChars <= 0 || entries.length === 0) return "";
-  const heading = `### Cumulative compacted user-message ledger (${entries.length} message(s))`;
+  const heading = `### Recent compacted user-message ledger (${entries.length} message(s))`;
   if (heading.length >= maxChars) return heading.slice(0, maxChars);
 
-  // Use one compact numbered line per message. This keeps every historical user
-  // message represented under ordinary budgets instead of spending dozens of
-  // structural characters on a heading for each message. The complete per-message
+  // Use one compact numbered line per selected message. The per-message
   // capped text remains in structured details.
   const prefixes = entries.map((_, index) => `${index + 1}. `);
   const structural = heading.length + 1 + prefixes.reduce((sum, prefix) => sum + prefix.length + 1, 0);
