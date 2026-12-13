@@ -427,6 +427,7 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
       event.branchEntries,
       boundary.firstKeptEntryId,
       config.userMessageChars,
+      ctx.sessionManager.getSessionId(),
     );
 
     let branchArtifacts: UserArtifactRecord[] = [];

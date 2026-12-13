@@ -23,7 +23,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import type { OneRoundCompactionConfig, ThinkingLevel } from "./config.js";
-import { SPLIT_TURN_NOTE } from "./prompts.js";
+import { DECISION_RECONCILIATION_PROMPT, SPLIT_TURN_NOTE } from "./prompts.js";
 import { renderLiveSubagentRoster, type LiveSubagentRoster } from "./subagent-roster.js";
 import { renderRunningBackgroundCommands, type RunningBackgroundRoster } from "./background-roster.js";
 import { renderDurableUserReferences, type DurableUserReference, type UserArtifactLocator, type UserArtifactRecord } from "./user-artifacts.js";
@@ -55,6 +55,9 @@ export interface GitState {
 }
 
 export interface UserMessageLedgerEntry {
+  /** Optional for checkpoints written before message locators were retained. */
+  entryId?: string;
+  sourceSessionId?: string;
   timestamp: number;
   text: string;
   originalChars: number;
@@ -354,6 +357,7 @@ export function collectUserMessageLedger(
   branchEntries: SessionEntry[],
   firstKeptEntryId: string,
   perMessageChars: number,
+  sourceSessionId?: string,
 ): UserMessageLedgerEntry[] {
   const firstKeptIndex = branchEntries.findIndex((entry) => entry.id === firstKeptEntryId);
   const end = firstKeptIndex >= 0 ? firstKeptIndex : branchEntries.length;
@@ -379,6 +383,8 @@ export function collectUserMessageLedger(
     if (!text) continue;
     const capped = capUserMessage(text, perMessageChars);
     add({
+      entryId: entry.id,
+      ...(sourceSessionId ? { sourceSessionId } : {}),
       timestamp: typeof entry.message.timestamp === "number" ? entry.message.timestamp : fallbackTimestamp,
       ...capped,
     });
@@ -399,6 +405,8 @@ export function collectUserMessageLedger(
       const timestamp = typeof value.timestamp === "number" ? value.timestamp : Date.parse(entry.timestamp) || 0;
       const capped = capUserMessage(value.text, perMessageChars, value.originalChars);
       add({
+        ...(typeof value.entryId === "string" ? { entryId: value.entryId } : {}),
+        ...(typeof value.sourceSessionId === "string" ? { sourceSessionId: value.sourceSessionId } : {}),
         timestamp,
         ...capped,
         trimmed: value.trimmed === true || capped.trimmed,
@@ -852,7 +860,13 @@ function renderUserMessageLedger(entries: UserMessageLedgerEntry[], maxChars: nu
 
   // Use one compact numbered line per selected message. The per-message
   // capped text remains in structured details.
-  const prefixes = entries.map((_, index) => `${index + 1}. `);
+  const prefixes = entries.map((entry, index) => {
+    const source = [
+      entry.sourceSessionId ? `session=${entry.sourceSessionId}` : "",
+      entry.entryId ? `message=${entry.entryId}` : "",
+    ].filter(Boolean).join(" ");
+    return `${index + 1}. ${source ? `[${source}] ` : ""}`;
+  });
   const structural = heading.length + 1 + prefixes.reduce((sum, prefix) => sum + prefix.length + 1, 0);
   if (structural >= maxChars) {
     return clipAtLineBoundary(
@@ -925,10 +939,9 @@ function renderDeterministicState(
 }
 
 /**
- * Carry only lane-owned state from a v6 checkpoint. For one upgrade boundary,
- * translate known v5/native checkpoint shapes into neutral migration evidence so
- * useful accepted-work and execution state survives without reviving removed
- * legacy runtime modes, prompt roles, or external-ledger behavior.
+ * Carry lane-owned state plus the user decisions needed to reconcile next actions.
+ * Older native, cache-aware, and extension summaries remain fallible evidence;
+ * an unfamiliar old layout must not silently erase the user's earlier answers.
  */
 export function compactPreviousSummaryForPrompt(
   summary: string | undefined,
@@ -969,6 +982,21 @@ export function compactPreviousSummaryForPrompt(
     return `### ${title}\n${demoted}`;
   };
 
+  // The execution lane must see audit-owned answers after their raw turns leave
+  // the recent ledger. Otherwise its stale "ask the user" action can persist.
+  const decisionEvidence = lane === "execution" ? [
+    "Decisions That Still Matter", "Question Status", "Key Decisions", "Open Questions",
+    "User Priorities / Decision State", "Constraints / Exclusions / User Corrections",
+    "Constraints & Preferences",
+  ].flatMap((heading) => {
+    const body = h2Body(heading);
+    return body ? [migrationBlock(`Prior ${heading.toLowerCase()}`, body)] : [];
+  }).join("\n\n") : "";
+  const sharedDecisions = decisionEvidence
+    ? clip(decisionEvidence, Math.min(4_000, Math.floor(maxChars / 2)))
+    : "";
+  const withDecisions = (body: string): string => clip([sharedDecisions, body].filter(Boolean).join("\n\n"), maxChars);
+
   const startMarker = lane === "audit" ? "## Work-State Audit" : "## Execution State";
   const start = source.indexOf(startMarker);
   if (start < 0) {
@@ -981,6 +1009,8 @@ export function compactPreviousSummaryForPrompt(
         ["Goal", "Migrated prior goal evidence"],
         ["Constraints & Preferences", "Migrated prior constraints and preferences"],
         ["Key Decisions", "Migrated prior decisions"],
+        ["Question Status", "Migrated prior question status"],
+        ["Open Questions", "Migrated prior open questions"],
       ] as const) {
         const body = h2Body(heading);
         if (body) migrated.push(migrationBlock(label, body));
@@ -997,9 +1027,13 @@ export function compactPreviousSummaryForPrompt(
       }
     }
 
-    return migrated.length > 0
-      ? clip(`### Previous checkpoint migration evidence\nThis is fallible historical evidence only. Reconcile it against newer user messages and fresh evidence.\n\n${migrated.join("\n\n")}`, maxChars)
-      : undefined;
+    if (migrated.length > 0 || sharedDecisions) {
+      return withDecisions(`### Previous checkpoint migration evidence\nThis is fallible historical evidence only. Reconcile it against newer user messages and fresh evidence.\n\n${migrated.join("\n\n")}`);
+    }
+    // Cache-aware summaries and user templates historically had no fixed layout.
+    // Preserve their evidence with an explicit uncertainty label, not as live tasks.
+    return clip(migrationBlock("Unstructured legacy checkpoint evidence (fallible)",
+      `Reconcile this historical text against later dialogue. Its questions and next steps may already be resolved.\n\n${source}`), maxChars);
   }
 
   const endMarkers = lane === "audit"
@@ -1014,7 +1048,7 @@ export function compactPreviousSummaryForPrompt(
 
   const laneSource = source.slice(start + startMarker.length, end).trim();
   const headingMatches = [...laneSource.matchAll(/^## ([^\n]+)\s*$/gm)];
-  if (headingMatches.length === 0) return clip(source.slice(start, end).trim(), maxChars);
+  if (headingMatches.length === 0) return withDecisions(source.slice(start, end).trim());
 
   const sections = new Map<string, string>();
   for (let i = 0; i < headingMatches.length; i++) {
@@ -1031,6 +1065,7 @@ export function compactPreviousSummaryForPrompt(
         "Obligation Status",
         "Contradictions / Unsupported Claims",
         "Decisions That Still Matter",
+        "Question Status",
         "Important Unknowns",
         "Do-Not-Repeat Knowledge",
       ]
@@ -1047,13 +1082,13 @@ export function compactPreviousSummaryForPrompt(
     const section = sections.get(heading);
     return section ? [section] : [];
   });
-  if (prioritized.length === 0) return clip(source.slice(start, end).trim(), maxChars);
+  if (prioritized.length === 0) return withDecisions(source.slice(start, end).trim());
 
-  return clip(prioritized.join("\n\n"), maxChars);
+  return withDecisions(prioritized.join("\n\n"));
 }
 
 export function buildLanePrompt(input: PromptBuildInput): string {
-  const sections: string[] = [input.lanePrompt.trim()];
+  const sections: string[] = [input.lanePrompt.trim(), DECISION_RECONCILIATION_PROMPT];
   if (input.targetOutputTokens !== undefined) {
     sections.push(`## Output budget\nAim for at most ${input.targetOutputTokens} tokens of visible checkpoint text. Prioritize active obligations, exact identifiers, verification state and the continuation anchor. Remove repetition and stale history. Do not omit essential safety or recovery information merely to meet this soft budget.`);
   }
@@ -1068,7 +1103,7 @@ export function buildLanePrompt(input: PromptBuildInput): string {
   );
   if (previous) {
     sections.push(
-      `## Previous LLM checkpoint state (fallible historical state)\nOnly prior state from this same LLM lane is carried here. Fresh deterministic evidence below overrides it.\n\n${previous}`,
+      `## Previous LLM checkpoint state (fallible historical state)\nLane-owned state and prior user decisions are carried here as evidence. Reconcile stale questions and next actions with later answers. Fresh deterministic evidence below overrides older claims.\n\n${previous}`,
     );
   }
 

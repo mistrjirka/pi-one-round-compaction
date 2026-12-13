@@ -585,13 +585,17 @@ test("native Pi checkpoint is split into audit and execution migration evidence"
   assert.match(execution ?? "", /Oxfmt passes/);
   assert.match(execution ?? "", /Finish targeted tests/);
   assert.match(execution ?? "", /chore\/format-baseline/);
-  assert.doesNotMatch(execution ?? "", /canonical formatter/);
+  assert.match(execution ?? "", /canonical formatter/);
 });
 
-test("unknown previous summary shape is not replayed wholesale", () => {
+test("unknown previous summary shapes remain explicitly fallible migration evidence", () => {
   const prior = "## Random Legacy Wrapper\nThis should not become authoritative context.";
-  assert.equal(compactPreviousSummaryForPrompt(prior, "audit"), undefined);
-  assert.equal(compactPreviousSummaryForPrompt(prior, "execution"), undefined);
+  for (const lane of ["audit", "execution"] as const) {
+    const carried = compactPreviousSummaryForPrompt(prior, lane);
+    assert.match(carried ?? "", /Unstructured legacy checkpoint evidence \(fallible\)/);
+    assert.match(carried ?? "", /This should not become authoritative context/);
+    assert.doesNotMatch(carried ?? "", /^## Random Legacy Wrapper$/m);
+  }
 });
 
 test("previous audit carry-forward prioritizes contradictions and active obligations over long history", () => {
