@@ -4,6 +4,7 @@ Do not continue the coding task. Do not call tools. Output only the requested ch
 Prefer current verified state over chronology. Newer explicit user instructions and evidence override older generated state.`;
 
 export const DECISION_RECONCILIATION_PROMPT = `## Decision and question reconciliation
+Lead with the latest user intent. Separate user requests from assistant proposals. If the user questions an earlier action, preserve the uncertainty and the answer already given. Do not turn a question into consent. After a fork or scope change, keep inherited tasks as background unless still applicable. Cite short message IDs instead of repeating session UUIDs in prose.
 Before writing the checkpoint, reconcile each prior open question, blocker, approval request, and next action with later user answers and corrections. A previous summary is fallible historical evidence, not a requirement to keep obsolete questions.
 Keep the current decision or answer, its scope, and its source together. Use supplied message/session IDs or timestamps when available. Otherwise retain a short exact quote and say that the original locator is unavailable. Never invent a source ID.
 Track material question status as ANSWERED, OPEN, DEFERRED, or SUPERSEDED. Carry a still-relevant answer through repeated compaction even after its original turn leaves recent context. An answered question must not also appear as a blocker or request for another confirmation.

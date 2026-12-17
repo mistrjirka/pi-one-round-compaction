@@ -77,6 +77,7 @@ export interface DeterministicRenderBudgets {
 }
 
 export interface DeterministicState {
+  splitReply?: string;
   git?: GitState;
   /** Fresh in-process snapshot, not a stale previous checkpoint or transcript copy. */
   subagentRoster?: LiveSubagentRoster;
@@ -338,12 +339,28 @@ function capUserMessage(
     return { text: source, originalChars, trimmed: false };
   }
   const marker = `\n[TRIMMED: original ${originalChars.toLocaleString()} chars]`;
-  const head = Math.max(0, maxChars - marker.length);
+  const room = Math.max(0, maxChars - marker.length);
+  const tail = Math.floor(room / 3);
+  const preview = source.length > room && tail > 0
+    ? source.slice(0, room - tail - 1) + "…" + source.slice(-tail)
+    : source.slice(0, room);
   return {
-    text: `${source.slice(0, head)}${marker}`,
+    text: `${preview}${marker}`,
     originalChars,
     trimmed: true,
   };
+}
+
+/** Only user-visible text since the latest request in this interrupted turn. */
+export function lastSplitReply(messages: readonly CompactionMessage[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role === "user" || m.role === "compactionSummary") break;
+    if (m.role !== "assistant") continue;
+    const text = m.content.filter(block => block.type === "text").map(block => block.text).join(" ").trim();
+    if (text) return text.length > 1200 ? text.slice(0, 800) + "…" + text.slice(-399) : text;
+  }
+  return undefined;
 }
 
 const MAX_USER_LEDGER_MESSAGES = 20;
@@ -363,6 +380,7 @@ export function collectUserMessageLedger(
   const end = firstKeptIndex >= 0 ? firstKeptIndex : branchEntries.length;
   const ledger: UserMessageLedgerEntry[] = [];
   const seen = new Set<string>();
+  const originalSessions = new Map<string, string>();
 
   const add = (entry: UserMessageLedgerEntry): void => {
     const identityPrefix = stripUserTrimMarker(entry.text).slice(0, 160);
@@ -403,6 +421,9 @@ export function collectUserMessageLedger(
       if (!isObject(value)) continue;
       if (typeof value.text !== "string" || typeof value.originalChars !== "number") continue;
       const timestamp = typeof value.timestamp === "number" ? value.timestamp : Date.parse(entry.timestamp) || 0;
+      // Fork copies keep their entry IDs, but the history index uses the first session.
+      if (typeof value.entryId === "string" && typeof value.sourceSessionId === "string" &&
+          !originalSessions.has(`${value.entryId}:${timestamp}`)) originalSessions.set(`${value.entryId}:${timestamp}`, value.sourceSessionId);
       const capped = capUserMessage(value.text, perMessageChars, value.originalChars);
       add({
         ...(typeof value.entryId === "string" ? { entryId: value.entryId } : {}),
@@ -414,6 +435,10 @@ export function collectUserMessageLedger(
     }
   }
 
+  for (const entry of ledger) {
+    const origin = entry.entryId && originalSessions.get(`${entry.entryId}:${entry.timestamp}`);
+    if (origin) entry.sourceSessionId = origin;
+  }
   return ledger.sort((a, b) => a.timestamp - b.timestamp).slice(-MAX_USER_LEDGER_MESSAGES);
 }
 
@@ -846,28 +871,30 @@ function renderGitState(git: GitState, maxChars: number): string {
 
 function renderUserMessageBody(entry: UserMessageLedgerEntry, bodyChars: number): string {
   if (bodyChars <= 0) return "";
-  const compact = entry.text.replace(/\s*\n\s*/g, " ↵ ");
+  const compact = stripUserTrimMarker(entry.text).replace(/\s*\n\s*/g, " ↵ ") + (entry.trimmed ? "…" : "");
   if (compact.length <= bodyChars) return compact;
-  const marker = ` … [VIEW TRIMMED: original ${entry.originalChars.toLocaleString()} chars]`;
-  if (marker.length >= bodyChars) return `${compact.slice(0, Math.max(0, bodyChars - 1))}…`;
-  return `${compact.slice(0, bodyChars - marker.length).trimEnd()}${marker}`;
+  // Corrections and the actual question often follow a pasted log.
+  const tail = Math.floor((bodyChars - 1) / 3);
+  return compact.slice(0, bodyChars - 1 - tail) + "…" + (tail ? compact.slice(-tail) : "");
 }
 
-function renderUserMessageLedger(entries: UserMessageLedgerEntry[], maxChars: number): string {
+export function renderUserMessageLedger(entries: UserMessageLedgerEntry[], maxChars: number): string {
   if (maxChars <= 0 || entries.length === 0) return "";
-  const heading = `### Recent compacted user-message ledger (${entries.length} message(s))`;
-  if (heading.length >= maxChars) return heading.slice(0, maxChars);
-
-  // Use one compact numbered line per selected message. The per-message
-  // capped text remains in structured details.
-  const prefixes = entries.map((entry, index) => {
-    const source = [
-      entry.sourceSessionId ? `session=${entry.sourceSessionId}` : "",
-      entry.entryId ? `message=${entry.entryId}` : "",
-    ].filter(Boolean).join(" ");
-    return `${index + 1}. ${source ? `[${source}] ` : ""}`;
+  // Keep the 20-entry structured record for compatibility. Bound the preview even for legacy records.
+  entries = entries.slice(-MAX_USER_LEDGER_MESSAGES);
+  const sessions = [...new Set(entries.flatMap(e => e.sourceSessionId ? [e.sourceSessionId] : []))];
+  const heading = [
+    "### Recent compacted user-message ledger (history only, oldest first)",
+    "Older or shortened messages: session_history action=read with session_id (expand S#) and entry_id. If missing, search by phrase.",
+    ...sessions.map((id, i) => `S${i + 1}=${id}`),
+  ].join("\n");
+  if (heading.length >= maxChars) return "Older requests in session history.".slice(0, maxChars);
+  const prefixes = entries.map(e => {
+    const source = e.sourceSessionId ? `S${sessions.indexOf(e.sourceSessionId) + 1}` : "";
+    const key = [source, e.entryId].filter(Boolean).join("/");
+    return key ? `[${key}] ` : "- ";
   });
-  const structural = heading.length + 1 + prefixes.reduce((sum, prefix) => sum + prefix.length + 1, 0);
+  const structural = heading.length + prefixes.reduce((sum, prefix) => sum + prefix.length + 1, 0);
   if (structural >= maxChars) {
     return clipAtLineBoundary(
       `${heading}\n[${entries.length} message records retained in compaction details]`,
@@ -926,6 +953,8 @@ function renderDeterministicState(
   if (read) sections.push(read);
   const users = renderUserMessageLedger(state.userMessages, budgets.userMessagesChars);
   if (users) sections.push(users);
+  if (state.splitReply) sections.push("### Last assistant text before the cut (already said, not user approval)\n" +
+    state.splitReply.split("\n").map(line => "> " + line).join("\n"));
   const durableSources = renderDurableUserReferences({
     references: state.durableUserReferences ?? [],
     artifacts: state.userArtifacts ?? [],
@@ -1397,7 +1426,7 @@ function budgetFloors(state: DeterministicState, max: DeterministicRenderBudgets
     gitStateChars: state.git ? Math.min(max.gitStateChars, 800) : 0,
     editedFilesChars: state.traceEditedFiles.length > 0 ? Math.min(max.editedFilesChars, 1_200) : 0,
     readFilesChars: state.traceReadFiles.length > 0 ? Math.min(max.readFilesChars, 240) : 0,
-    userMessagesChars: state.userMessages.length > 0 ? Math.min(max.userMessagesChars, 3_000) : 0,
+    userMessagesChars: state.userMessages.length > 0 ? Math.min(max.userMessagesChars, 6_400) : 0,
     userArtifactReferencesChars: (state.knownUserArtifactIds?.length ?? state.userArtifacts?.length ?? 0) > 0
       ? Math.min(max.userArtifactReferencesChars, 1_000)
       : 0,

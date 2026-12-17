@@ -543,7 +543,7 @@ export function renderArtifactCandidates(params: {
     "Semantically decide which sources still matter to the current task. Because the lane prompt normally constrains headings, when this candidate section is present append one extra heading exactly `## Durable User Sources`.",
     "For every relevant source emit exactly one bullet in this form: `- U#### | sourceSessionId=<id> | kind=<plan|spec|requirements|correction|log|evidence|other> | authority=<governing|supporting> | note=<short semantic description>`.",
     "Use `authority=governing` only when that exact user source still directly controls the current work and should be read with `user_artifact` before planning, delegating, editing, or implementing work governed by it. Use `supporting` for logs, evidence, historical context, or other material that is useful only on demand.",
-    "If none matter, write `- None` and do not mention their IDs. Previously active governing plans/specs/requirements/corrections should be kept when uncertain; omission for two consecutive compactions archives a reference from normal context but never deletes the exact source.",
+    "If none matter, write `- None` and do not mention their IDs. Recheck inherited sources against the current task. A pasted transcript or earlier audit is supporting unless the user made it binding here. Keep applicable requirements across forks; omission for two consecutive compactions archives a reference from normal context but never deletes the exact source.",
   ].join("\n");
   const lines = [header];
   let used = header.length;

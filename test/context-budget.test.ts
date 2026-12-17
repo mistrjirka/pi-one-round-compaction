@@ -120,3 +120,14 @@ test("managed calibration uses only same-model first post-compaction input and d
   assert.equal(estimateObservedProviderOverhead(branch, { provider: "test", id: "model" }, snapshot.systemTokens), expected);
   assert.equal(estimateObservedProviderOverhead(branch, { provider: "other", id: "model" }, snapshot.systemTokens), 0);
 });
+
+test("large contexts protect dialogue while respecting the configured cap and small contexts", () => {
+  const plan = (tokensBefore:number,keepRecentTokens=20000) => planContextBudget({
+    tokensBefore, keepRecentTokens, targetPostCompactTokens:20000, systemTokens:23003,
+    providerOverheadTokens:0, deterministicReserveChars:32000,
+  }).effectiveRecentTokenBudget;
+  assert.equal(plan(256000),12000);
+  assert.equal(plan(256000,3000),3000);
+  assert.equal(plan(256000,0),0);
+  assert.equal(plan(64000),0);
+});

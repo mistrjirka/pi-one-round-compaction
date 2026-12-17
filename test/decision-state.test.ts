@@ -152,7 +152,43 @@ for (const version of [4, 5, 6]) {
     const next = oldCheckpoint(6, recovered);
     assert.deepEqual(collectUserMessageLedger([next, kept], "kept", 900), recovered);
     const summary = checkpoint(answeredAudit, staleExecution, { ...emptyState, userMessages: recovered });
-    assert.match(summary, /session=current-session message=user-local-json/);
+    assert.match(summary, /S1=current-session\n\[S1\/user-local-json\]/);
     assert.match(summary, /Use local JSON/);
   });
 }
+
+test("700 messages retain twenty previews with unambiguous fork locators and visible corrections", async () => {
+  const {renderUserMessageLedger} = await import("../src/core.js");
+  const entries = Array.from({length:700},(_,i)=>({timestamp:i,entryId:String(i),sourceSessionId:i<695?"parent":"fork",
+    originalChars:1010,trimmed:false,text:"x".repeat(1000)+" correction"}));
+  const rendered=renderUserMessageLedger(entries,3000);
+  assert.ok(rendered.length<=3000);
+  assert.equal(rendered.match(/correction/g)?.length,20);
+  assert.equal(rendered.match(/=parent/g)?.length,1);
+  assert.match(rendered,/S1\/680/);
+  assert.match(rendered,/S2\/699/);
+  assert.doesNotMatch(rendered,/S1\/679/);
+  assert.equal(entries.length,700);
+});
+
+test("fork keeps original source while refreshing message text", () => {
+  const parent = userEntry("id", "original", 1);
+  const prior = collectUserMessageLedger([parent],"end",900,"parent");
+  const child = collectUserMessageLedger([parent,oldCheckpoint(6,prior)],"end",900,"child");
+  assert.deepEqual(child,prior);
+});
+
+test("split reply excludes tool results and private blocks and stops at the next question",async()=>{
+  const {lastSplitReply}=await import("../src/core.js");
+  const a={role:"assistant",content:[{type:"thinking",thinking:"hidden"},{type:"text",text:"already answered"}]};
+  assert.equal(lastSplitReply([a,{role:"toolResult",content:"log"}] as never),"already answered");
+  assert.equal(lastSplitReply([a,{role:"user",content:"new question"}] as never),undefined);
+});
+
+test("oversized pasted log retains the closing correction across compactions", async () => {
+  const {renderUserMessageLedger}=await import("../src/core.js");
+  const source=userEntry("text","start " + "x".repeat(19000) + " cancel training",1);
+  const first=collectUserMessageLedger([source],"end",2000,"session");
+  const next=collectUserMessageLedger([oldCheckpoint(6,first)],"end",2000,"session");
+  assert.match(renderUserMessageLedger(next,600),/cancel training/);
+});

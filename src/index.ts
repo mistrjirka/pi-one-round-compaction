@@ -10,6 +10,7 @@ import {
   collectFileState,
   collectGitState,
   collectUserMessageLedger,
+  lastSplitReply,
   combineUsage,
   fitCheckpointToTarget,
   makeOneRoundDetails,
@@ -411,6 +412,7 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
     const deterministicReserveChars = Object.values(maxRenderBudgets).reduce((sum, value) => sum + value, 0);
     const { snapshot, systemTokens, providerOverheadTokens } = inspectContextBudget(pi, ctx, event.branchEntries);
     const { fixedContextTokens, laneOutputBudgetTokens, effectiveRecentTokenBudget } = planContextBudget({
+      tokensBefore: event.preparation.tokensBefore,
       targetPostCompactTokens: config.targetPostCompactTokens,
       keepRecentTokens: event.preparation.settings.keepRecentTokens,
       deterministicReserveChars,
@@ -575,7 +577,9 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
       for (const reference of [...unevaluatedPrevious, ...evaluatedReferences]) referenceMap.set(userArtifactKey(reference), reference);
       const durableUserReferences = [...referenceMap.values()];
 
+      const splitReply = boundary.isSplitTurn ? lastSplitReply(allDiscarded) : undefined;
       const deterministic: DeterministicState = {
+        ...(splitReply ? { splitReply } : {}),
         ...deterministicWithoutGit,
         durableUserReferences,
         ...(git ? { git } : {}),

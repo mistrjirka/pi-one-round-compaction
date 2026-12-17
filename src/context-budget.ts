@@ -96,6 +96,7 @@ export function estimateObservedProviderOverhead(
 }
 
 export function planContextBudget(params: {
+  tokensBefore?: number;
   targetPostCompactTokens: number;
   keepRecentTokens: number;
   deterministicReserveChars: number;
@@ -108,7 +109,12 @@ export function planContextBudget(params: {
   // lanes receive a soft target; never persist a provider-truncated checkpoint.
   const laneOutputBudgetTokens = Math.max(2000, Math.min(6000, Math.floor(available * 0.30)));
   const effectiveRecentTokenBudget = computeEffectiveRecentTokenBudget({
-    ...params, fixedContextTokens, summaryReserveTokens: laneOutputBudgetTokens,
+    // For large conversations reserve dialogue independently of the soft target.
+    // Keep at least half the observed pre-compact space free for subsequent work.
+    ...params, fixedContextTokens,
+    minimumRecentTokens: Math.min(12000, Math.max(0, Math.floor((params.tokensBefore ?? 0) / 2)
+      - fixedContextTokens - 10000 - Math.ceil(params.deterministicReserveChars / 4))),
+    summaryReserveTokens: laneOutputBudgetTokens,
   });
   return { fixedContextTokens, laneOutputBudgetTokens, effectiveRecentTokenBudget };
 }
