@@ -40,6 +40,7 @@ import {
   renderArtifactCandidates,
   resolveLegacyArtifactProvenance,
   resolveUserArtifactSessionSources,
+  resolveHistorySources,
   searchUserArtifactCatalog,
   storeUserArtifact,
   userArtifactHashes,
@@ -112,12 +113,14 @@ async function artifactSourcesForContext(ctx: ExtensionContext) {
   const manager = ctx.sessionManager as unknown as {
     getSessionId(): string;
     getSessionFile?: () => string | undefined;
-    getHeader?: () => { parentSession?: string } | null;
+    getHeader?: () => { parentSession?: string; timestamp?: string } | null;
   };
   const currentSessionFile = manager.getSessionFile?.();
-  const parentSession = manager.getHeader?.()?.parentSession;
+  const header = manager.getHeader?.();
+  const parentSession = header?.parentSession;
   return resolveUserArtifactSessionSources({
     currentSessionId: manager.getSessionId(),
+    ...(header?.timestamp ? { currentStart: Date.parse(header.timestamp) } : {}),
     ...(currentSessionFile ? { currentSessionFile } : {}),
     ...(parentSession ? { parentSession } : {}),
   });
@@ -129,6 +132,7 @@ async function loadBranchArtifactContext(params: {
   thresholdChars: number;
   previewChars: number;
 }): Promise<{
+  sources: Awaited<ReturnType<typeof artifactSourcesForContext>>;
   branchArtifacts: UserArtifactRecord[];
   previousReferences: DurableUserReference[];
   knownArtifacts: UserArtifactLocator[];
@@ -169,6 +173,7 @@ async function loadBranchArtifactContext(params: {
   });
   const knownKeys = new Set(knownArtifacts.map(userArtifactKey));
   return {
+    sources,
     branchArtifacts: artifacts.filter((artifact) => knownKeys.has(userArtifactKey(artifact))),
     previousReferences: normalized.references.filter((reference) => knownKeys.has(userArtifactKey(reference))),
     knownArtifacts,
@@ -443,6 +448,7 @@ export default function oneRoundCompaction(pi: ExtensionAPI): void {
         thresholdChars: config.userArtifactThresholdChars,
         previewChars: config.userArtifactPreviewChars,
       });
+      resolveHistorySources(userMessages, artifactContext.sources);
       branchArtifacts = artifactContext.branchArtifacts;
       knownArtifacts = artifactContext.knownArtifacts;
       previousKnownArtifacts = artifactContext.previousKnownArtifacts;

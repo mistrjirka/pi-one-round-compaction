@@ -392,3 +392,10 @@ test("v4 provenance migration ignores same-id child artifacts created after the 
   assert.equal(migrated.references[0]?.sourceSessionId, "parent-session");
   assert.equal(migrated.knownArtifacts[0]?.sourceSessionId, "parent-session");
 });
+
+test("uncheckpointed inherited messages follow nested fork dates", async () => {
+  const {resolveHistorySources}=await import("../src/user-artifacts.js");
+  const entries=[10,20,30,0].map(timestamp=>({timestamp,sourceSessionId:"child"}));
+  resolveHistorySources(entries,["child","parent","root"].map((sessionId,i)=>({sessionId,inherited:i>0,startedAt:30-10*i})));
+  assert.deepEqual(entries.map(e=>e.sourceSessionId),["root","parent","child","child"]);
+});

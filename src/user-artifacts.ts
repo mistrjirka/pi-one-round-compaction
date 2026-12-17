@@ -16,6 +16,7 @@ export interface UserArtifactLocator {
 }
 
 export interface UserArtifactSessionSource {
+  startedAt?: number;
   sessionId: string;
   sessionFile?: string;
   inherited: boolean;
@@ -124,7 +125,7 @@ export async function loadUserArtifactManifest(sessionId: string): Promise<UserA
   }
 }
 
-async function readSessionHeader(filePath: string): Promise<{ id: string; parentSession?: string } | undefined> {
+async function readSessionHeader(filePath: string): Promise<{ id: string; startedAt?: number; parentSession?: string } | undefined> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
     handle = await open(filePath, "r");
@@ -136,6 +137,7 @@ async function readSessionHeader(filePath: string): Promise<{ id: string; parent
     if (!isObject(value) || value.type !== "session" || typeof value.id !== "string" || !value.id.trim()) return undefined;
     return {
       id: value.id.trim(),
+      ...(typeof value.timestamp === "string" ? { startedAt: Date.parse(value.timestamp) } : {}),
       ...(typeof value.parentSession === "string" && value.parentSession.trim()
         ? { parentSession: value.parentSession.trim() }
         : {}),
@@ -151,11 +153,13 @@ async function readSessionHeader(filePath: string): Promise<{ id: string; parent
 export async function resolveUserArtifactSessionSources(params: {
   currentSessionId: string;
   currentSessionFile?: string;
+  currentStart?: number;
   parentSession?: string;
   maxDepth?: number;
 }): Promise<UserArtifactSessionSource[]> {
   const sources: UserArtifactSessionSource[] = [{
     sessionId: params.currentSessionId,
+    ...(params.currentStart !== undefined ? { startedAt: params.currentStart } : {}),
     ...(params.currentSessionFile ? { sessionFile: params.currentSessionFile } : {}),
     inherited: false,
   }];
@@ -174,7 +178,7 @@ export async function resolveUserArtifactSessionSources(params: {
     if (!header) break;
     if (seenIds.has(header.id)) break;
     seenIds.add(header.id);
-    sources.push({ sessionId: header.id, sessionFile: parentFile, inherited: true });
+    sources.push({ sessionId: header.id, sessionFile: parentFile, inherited: true, ...(header.startedAt !== undefined ? { startedAt: header.startedAt } : {}) });
     parentSession = header.parentSession;
     relativeTo = parentFile;
   }
@@ -697,4 +701,19 @@ export function renderDurableUserReferences(params: {
 
 export function referencedArtifactIds(text: string): string[] {
   return [...new Set(text.match(USER_ARTIFACT_ID_RE) ?? [])];
+}
+
+// A fork copies messages predating its header. Such messages can have been
+// compacted for the first time in a child, before any source ID was recorded.
+export function resolveHistorySources(entries: {timestamp:number; sourceSessionId?:string}[], sources: UserArtifactSessionSource[]) {
+  for (const entry of entries) {
+    if (!(entry.timestamp > 0) || entry.sourceSessionId !== sources[0]?.sessionId) continue;
+    for (const source of sources) {
+      if (!source.startedAt || !Number.isFinite(source.startedAt)) break;
+      if (source.startedAt <= entry.timestamp) {
+        entry.sourceSessionId = source.sessionId;
+        break;
+      }
+    }
+  }
 }
